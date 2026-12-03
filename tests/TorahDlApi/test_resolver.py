@@ -89,12 +89,27 @@ class ResolverTests(unittest.TestCase):
             text=f'<title>YUTorah Online - Example</title><a href="{legacy_media_url}">Download</a>',
         )
         classic_page.raise_for_status.return_value = None
-        get.side_effect = [blocked_page, classic_page]
+        get.side_effect = lambda url, **_: classic_page if url.startswith("https://classic.yutorah.org/") else blocked_page
 
         with patch.object(resolver, "resolve_with_yt_dlp", return_value=None):
             result = resolver.resolve_url("https://www.yutorah.org/lectures/725657")
 
         self.assertEqual("https://download.yutorah.org/2008/lecture%20with%20spaces.MP3", result["download_url"])
+
+    @patch.object(resolver.requests, "get")
+    def test_new_yutorah_link_resolves_from_the_publisher_player(self, get: Mock) -> None:
+        lecture_id = "1192737"
+        source = f"https://www.yutorah.org/lectures/new/{lecture_id}/"
+        player = f"https://classic.yutorah.org/lectures/lecture_iframe.cfm/{lecture_id}"
+        media = f"https://download.yutorah.org/2026/4505/{lecture_id}/{lecture_id}.mp3"
+        get.return_value = Mock(text=f'<audio src="{media}"></audio>')
+
+        with patch.object(resolver, "resolve_with_yt_dlp", return_value=None):
+            result = resolver.resolve_url(source)
+
+        self.assertEqual(source, result["url"])
+        self.assertEqual(media, result.get("download_url"))
+        self.assertEqual([player], [call.args[0] for call in get.call_args_list])
 
     @patch.object(resolver.requests, "get")
     def test_yutorah_youtube_embed_is_access_blocked_not_fabricated_mp4(self, get: Mock) -> None:

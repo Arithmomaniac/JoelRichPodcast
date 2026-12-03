@@ -23,7 +23,7 @@ MEDIA_URL_PATTERN = re.compile(
     re.IGNORECASE,
 )
 YUTORAH_LECTURE_PATTERN = re.compile(
-    r"https?://(?:www\.)?yutorah\.org/lectures/(?:lecture\.cfm/)?(\d+)(?:/|$)",
+    r"https?://(?:www\.)?yutorah\.org/lectures/(?:(?:lecture\.cfm|new)/)?(\d+)(?:[/?#]|$)",
     re.IGNORECASE,
 )
 TITLE_PATTERN = re.compile(r"<title>(.*?)</title>", re.IGNORECASE | re.DOTALL)
@@ -134,8 +134,8 @@ def resolve_url(url: str, report_progress: Callable[[dict], None] | None = None)
     if is_apple_podcast_url(url):
         resolvers.append(("yt-dlp", resolve_with_yt_dlp))
     resolvers.extend((
-        ("embedded-media", resolve_with_embedded_media),
         ("yutorah-media", resolve_yutorah_media),
+        ("embedded-media", resolve_with_embedded_media),
     ))
     if not any(name == "yt-dlp" for name, _ in resolvers):
         resolvers.append(("yt-dlp", resolve_with_yt_dlp))
@@ -202,7 +202,7 @@ def resolve_with_embedded_media(url: str) -> dict | None:
 
 
 def resolve_yutorah_media(url: str) -> dict | None:
-    if not (match := YUTORAH_LECTURE_PATTERN.search(url)):
+    if not (match := YUTORAH_LECTURE_PATTERN.match(url)):
         return None
 
     shiur_id = match.group(1)
