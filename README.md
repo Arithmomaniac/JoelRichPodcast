@@ -92,8 +92,9 @@ Pushes to `master` trigger the `Deploy to Azure` workflow, which:
 
 1. **Parse RSS** — Fetches the latest Audio Roundup post from the Torah Musings RSS feed
 2. **Extract links** — Parses the HTML content with AngleSharp to find all `<li><a>` shiur links
-3. **Resolve URLs** — Uses [torah-dl](https://github.com/SoferAi/torah-dl) first, then Python fallback resolvers to resolve page URLs to direct audio/video download URLs
-4. **Enrich metadata** — HTTP HEAD on each audio URL to get content type, length, and last-modified date
-5. **Store episodes** — Upserts to Azure Table Storage (deduplication by date + title slug)
-6. **Generate feed** — Builds RSS 2.0 + iTunes XML from all stored episodes
-7. **Publish** — Uploads `feed.xml` to the `$web` blob container (static website)
+3. **Resolve URLs** — Uses [torah-dl](https://github.com/SoferAi/torah-dl) first, then Python fallback resolvers to resolve page URLs to direct audio/video download URLs. TorahAnytime results are repaired locally, because torah-dl turns `\u0026` in their URLs into `u0026`.
+4. **Enrich metadata** — HTTP HEAD on each audio URL to get content type, length, and last-modified date; for MP3s, a ranged GET of the first 64 KB gives the duration (`itunes:duration`)
+5. **Store episodes** — Upserts to Azure Table Storage (deduplication by date + title slug). The episode title is the roundup's own "Rabbi – Title" text.
+6. **Repair stored episodes** — Restores roundup titles and TorahAnytime URLs on older rows, and fills in missing lengths and durations (up to 100 downloads per run)
+7. **Generate feed** — Builds RSS 2.0 + iTunes XML from all stored episodes
+8. **Publish** — Uploads `feed.xml` to the `$web` blob container (static website)

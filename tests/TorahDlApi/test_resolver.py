@@ -133,6 +133,27 @@ class ResolverTests(unittest.TestCase):
 
         self.assertEqual(resolver.REASON_ACCESS_BLOCKED, reason_code)
 
+    @patch.object(resolver, "extract")
+    def test_torahanytime_result_restores_query_ampersands_and_drops_honorific_title(self, extract: Mock) -> None:
+        # torah-dl strips backslashes from the page JSON, turning "\u0026" into "u0026".
+        extract.return_value = Mock(
+            download_url=(
+                "https://proxier.torahanytime.com/abc/def.mp3"
+                "?has_women=0u0026lecture_id=493497u0026speaker_id=164"
+            ),
+            title="Rabbi",
+            file_format="audio/mp3",
+            file_name="def.mp3",
+        )
+
+        result = resolver.resolve_with_torah_dl("https://www.torahanytime.com/lectures/493497")
+
+        self.assertEqual(
+            "https://proxier.torahanytime.com/abc/def.mp3?has_women=0&lecture_id=493497&speaker_id=164",
+            result["download_url"],
+        )
+        self.assertIsNone(result["title"])
+
     def test_direct_youtube_is_not_published_as_transient_enclosure(self) -> None:
         result = resolver.resolve_url("https://www.youtube.com/watch?v=teew7qIflao")
 

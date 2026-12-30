@@ -47,6 +47,9 @@ CONFIRMED_NON_AUDIO_URLS = {
     "https://traditiononline.org/reconceiving-conceptualism/",
 }
 
+# torah-dl reads the first "title" field on a TorahAnytime page, which can be the speaker's honorific.
+TORAHANYTIME_HONORIFIC_TITLES = {"rabbi", "rav", "rebbetzin", "mrs.", "dr."}
+
 REVIEWED_MEDIA_MAPPINGS = {
     "https://minchasasher.com/he/shiur/%d7%a4%d7%a8%d7%a9%d7%94-%d7%a9%d7%99%d7%a2%d7%95%d7%a8%d7%99%d7%9d/%d7%95%d7%a0%d7%a9%d7%9e%d7%a8%d7%aa%d7%9d-%d7%9e%d7%90%d7%95%d7%93-%d7%9c%d7%a0%d7%a4%d7%a9%d7%95%d7%aa%d7%99%d7%9b%d7%9d/":
         "https://m.torahbase.org/mp3/Vaeschanan_he_81.mp3",
@@ -174,12 +177,30 @@ def resolve_with_torah_dl(url: str) -> dict | None:
     if not result.download_url:
         return None
 
+    download_url = result.download_url
+    title = result.title
+    if is_torahanytime_url(download_url):
+        download_url = repair_torahanytime_query(download_url)
+        if title and title.strip().lower() in TORAHANYTIME_HONORIFIC_TITLES:
+            title = None
+
     return {
-        "download_url": iri_to_uri(result.download_url),
-        "title": result.title,
-        "file_format": normalize_content_type(result.file_format) or content_type_from_url(result.download_url),
-        "file_name": result.file_name or file_name_from_url(result.download_url),
+        "download_url": iri_to_uri(download_url),
+        "title": title,
+        "file_format": normalize_content_type(result.file_format) or content_type_from_url(download_url),
+        "file_name": result.file_name or file_name_from_url(download_url),
     }
+
+
+def is_torahanytime_url(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return host == "torahanytime.com" or host.endswith(".torahanytime.com")
+
+
+def repair_torahanytime_query(url: str) -> str:
+    """Restore "&" that torah-dl turns into "u0026" by stripping backslashes from "\\u0026"."""
+    base, separator, query = url.partition("?")
+    return f"{base}{separator}{query.replace('u0026', '&')}" if separator else url
 
 
 def resolve_with_embedded_media(url: str) -> dict | None:

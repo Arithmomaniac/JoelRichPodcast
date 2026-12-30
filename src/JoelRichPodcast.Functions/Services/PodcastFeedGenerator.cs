@@ -69,7 +69,7 @@ public class PodcastFeedGenerator
         if (episode.AudioContentLength.HasValue)
             enclosureAttrs.Add(new XAttribute("length", episode.AudioContentLength.Value));
 
-        return new XElement("item",
+        var item = new XElement("item",
             new XElement("title", episode.Title),
             new XElement("link", episode.SourceUrl),
             new XElement("description", description),
@@ -81,5 +81,13 @@ public class PodcastFeedGenerator
             new XElement(Itunes + "summary",
                 description.Length > 4000 ? description[..4000] : description),
             new XElement(Itunes + "explicit", "no"));
+
+        if (episode.DurationSeconds is { } seconds)
+        {
+            var duration = TimeSpan.FromSeconds(seconds);
+            item.Add(new XElement(Itunes + "duration", $"{(int)duration.TotalHours}:{duration:mm\\:ss}"));
+        }
+
+        return item;
     }
 }

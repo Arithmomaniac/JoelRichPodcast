@@ -47,6 +47,8 @@ builder.Services.AddHttpClient("TorahMusings", client =>
 builder.Services.AddHttpClient("AudioMetadata", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(30);
+    // Some podcast hosts (e.g. Buzzsprout) refuse requests without a User-Agent.
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("JoelRichPodcast/1.0 (+https://github.com/Arithmomaniac/JoelRichPodcast)");
 });
 
 // Torah-dl resolution API (Python function app)

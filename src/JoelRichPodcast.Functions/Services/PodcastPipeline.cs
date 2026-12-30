@@ -20,6 +20,7 @@ public class PodcastPipeline(
     private const string EpisodesTable = "episodes";
     private const string FeedContainer = "$web";
     private const string FeedBlobName = "feed.xml";
+    private const int MaxMetadataRepairsPerRun = 100;
 
     public async Task<string> RunAsync()
     {
@@ -74,26 +75,14 @@ public class PodcastPipeline(
                 continue;
             }
 
-            var episode = new EpisodeEntity
-            {
-                Title = result.Title ?? link.LinkTitle,
-                AudioUrl = result.DownloadUrl,
-                AudioContentType = result.FileFormat ?? "audio/mpeg",
-                SourceUrl = link.LinkUrl,
-                Description = string.IsNullOrWhiteSpace(link.Description)
-                    ? link.LinkTitle
-                    : $"{link.LinkTitle} — {link.Description}",
-                PublishDate = link.PublishDate,
-                RoundupUrl = link.RoundupUrl,
-                RoundupIndex = link.RoundupIndex
-            };
+            var (episode, rowKeyTitle) = CreateEpisode(link, result);
 
             // 3. Populate audio metadata via HTTP HEAD
             await PopulateAudioMetadataAsync(httpClient, episode);
 
             // 4. Compute RowKey from publish date + title
             episode.RowKey = EpisodeEntity.MakeRowKey(
-                episode.PublishDate ?? DateTimeOffset.UtcNow, episode.Title ?? "untitled");
+                episode.PublishDate ?? DateTimeOffset.UtcNow, rowKeyTitle);
 
             try
             {
@@ -118,12 +107,14 @@ public class PodcastPipeline(
             logger.LogError("High failure rate: {Failed}/{Total} links failed to resolve — possible torah-dl or site issue", failed, links.Count);
         }
 
-        // 5. Read all episodes and generate RSS
+        // 5. Read all episodes, repair older rows, and generate RSS
         var allEpisodes = new List<EpisodeEntity>();
         await foreach (var entity in table.QueryAsync<EpisodeEntity>())
             allEpisodes.Add(entity);
 
         logger.LogInformation("Total episodes in store: {Count}", allEpisodes.Count);
+
+        await RepairStoredEpisodesAsync(table, httpClient, allEpisodes);
 
         var feedXml = feedGenerator.GenerateFeed(allEpisodes, selfUrl: GetFeedUrl());
 
@@ -149,7 +140,79 @@ public class PodcastPipeline(
         return feedXml;
     }
 
-    private async Task PopulateAudioMetadataAsync(HttpClient httpClient, EpisodeEntity episode)
+    /// <summary>Builds the stored episode for a resolved roundup link.</summary>
+    /// <remarks>
+    /// The title shown in the feed is the roundup's own "Rabbi – Title" text. The RowKey keeps its
+    /// original basis (the resolver title when there is one) so existing episode guids don't change.
+    /// </remarks>
+    public static (EpisodeEntity Episode, string RowKeyTitle) CreateEpisode(AudioRoundupLink link, TorahDlResult result)
+    {
+        var episode = new EpisodeEntity
+        {
+            Title = link.LinkTitle,
+            AudioUrl = result.DownloadUrl,
+            AudioContentType = result.FileFormat ?? "audio/mpeg",
+            SourceUrl = link.LinkUrl,
+            Description = string.IsNullOrWhiteSpace(link.Description)
+                ? link.LinkTitle
+                : $"{link.LinkTitle} — {link.Description}",
+            PublishDate = link.PublishDate,
+            RoundupUrl = link.RoundupUrl,
+            RoundupIndex = link.RoundupIndex
+        };
+        return (episode, result.Title ?? link.LinkTitle);
+    }
+
+    /// <summary>Fixes titles and URLs of stored episodes and fills in missing lengths and durations.</summary>
+    /// <remarks>
+    /// Metadata downloads are limited to the newest <see cref="MaxMetadataRepairsPerRun"/> episodes per run,
+    /// so a backlog is worked off over several runs.
+    /// </remarks>
+    private async Task RepairStoredEpisodesAsync(
+        TableClient table, HttpClient httpClient, IEnumerable<EpisodeEntity> episodes)
+    {
+        var metadataBudget = MaxMetadataRepairsPerRun;
+        var repaired = 0;
+
+        foreach (var episode in episodes.OrderByDescending(e => e.RoundupUrl).ThenBy(e => e.RoundupIndex ?? 0))
+        {
+            var changed = EpisodeRepair.Repair(episode);
+
+            if (NeedsAudioMetadata(episode) && metadataBudget > 0)
+            {
+                metadataBudget--;
+                var before = (episode.AudioContentLength, episode.DurationSeconds);
+                await PopulateAudioMetadataAsync(httpClient, episode, updatePublishDate: false);
+                changed |= before != (episode.AudioContentLength, episode.DurationSeconds);
+            }
+
+            if (!changed)
+                continue;
+
+            try
+            {
+                await table.UpsertEntityAsync(episode, TableUpdateMode.Merge);
+                repaired++;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Table Storage repair failed for {RowKey}", episode.RowKey);
+            }
+        }
+
+        if (repaired > 0)
+            logger.LogInformation("Repaired {Count} stored episodes", repaired);
+    }
+
+    private static bool NeedsAudioMetadata(EpisodeEntity episode) =>
+        !string.IsNullOrWhiteSpace(episode.AudioUrl)
+        && (episode.AudioContentLength is null || (episode.DurationSeconds is null && IsMp3(episode)));
+
+    private static bool IsMp3(EpisodeEntity episode) =>
+        episode.AudioContentType is "audio/mpeg" or "audio/mp3";
+
+    private async Task PopulateAudioMetadataAsync(
+        HttpClient httpClient, EpisodeEntity episode, bool updatePublishDate = true)
     {
         if (string.IsNullOrWhiteSpace(episode.AudioUrl))
             return;
@@ -167,13 +230,30 @@ public class PodcastPipeline(
                 if (response.Content.Headers.ContentType?.MediaType is { } mediaType)
                     episode.AudioContentType = mediaType;
 
-                if (response.Content.Headers.LastModified is { } lastMod)
+                if (updatePublishDate && response.Content.Headers.LastModified is { } lastMod)
                     episode.PublishDate = lastMod;
             }
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "HEAD request failed for {Url}", episode.AudioUrl);
+        }
+
+        if (!IsMp3(episode))
+            return;
+
+        try
+        {
+            var (totalLength, duration) = await Mp3DurationReader.ReadAsync(httpClient, episode.AudioUrl);
+            episode.AudioContentLength ??= totalLength;
+            if (duration is { } d)
+                episode.DurationSeconds = (int)Math.Round(d.TotalSeconds);
+            else
+                logger.LogWarning("Could not read MP3 duration for {Url}", episode.AudioUrl);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "MP3 duration read failed for {Url}", episode.AudioUrl);
         }
     }
 
